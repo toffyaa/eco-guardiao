@@ -1,1 +1,618 @@
-<!-- jogo -->
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>EcoGuardião - Jogo</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      user-select: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background-color: #0f172a;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      font-family: "Segoe UI", Tahoma, sans-serif;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      max-width: 800px;
+      max-height: 500px;
+      aspect-ratio: 16 / 10;
+      display: block;
+      touch-action: none;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="tela-jogo" width="800" height="500"></canvas>
+
+  <script>
+    // jogo EcoGuardiao - versao final
+    const canvas = document.getElementById("tela-jogo");
+    const ctx = canvas.getContext("2d");
+
+    // Estado principal da partida
+    let estado = "menu"; // "menu" | "jogando" | "fim"
+    let pontos = 0;
+    let recorde = 0;
+    let vidas = 3;
+    let combo = 0;
+    let nivel = 1;
+    let dicaAtual = "Colete recicláveis limpos e desvie de pilhas e óleo!";
+    let tempoDica = 0;
+
+    // Personagem: Eco (Guardião do Parque)
+    const jogador = {
+      x: 400,
+      y: 422,
+      largura: 86,
+      altura: 86,
+      velocidade: 430,
+      passoAnim: 0,
+      piscarDano: 0,
+      direcao: 0
+    };
+
+    // Cenário animado (nuvens) e listas de elementos do jogo
+    const nuvens = [
+      { x: 110, y: 68, escala: 1.0, vel: 18 },
+      { x: 390, y: 52, escala: 0.85, vel: 13 },
+      { x: 660, y: 80, escala: 1.1, vel: 22 }
+    ];
+    let itens = [];
+    let textosFlutuantes = [];
+    let cronometroSpawn = 0;
+
+    // Catálogo de elementos do jogo
+    const TIPOS_ITENS = [
+      { id: "pet", nome: "Garrafa PET", reciclavel: true, pontos: 10, cor: "#38bdf8" },
+      { id: "lata", nome: "Lata de Alumínio", reciclavel: true, pontos: 15, cor: "#facc15" },
+      { id: "papelao", nome: "Caixa de Papelão", reciclavel: true, pontos: 20, cor: "#d97706" },
+      {
+        id: "pilha",
+        nome: "Pilha Vazando",
+        reciclavel: false,
+        aviso: "Pilhas contaminam a reciclagem! Entregue em pontos de coleta."
+      },
+      {
+        id: "oleo",
+        nome: "Tambor Tóxico",
+        reciclavel: false,
+        aviso: "Óleo e químicos estragam o lote reciclável! Leve ao Ecoponto."
+      }
+    ];
+
+    // Controles de teclado e toque/mouse
+    const teclas = { esquerda: false, direita: false };
+    let alvoToqueX = null;
+
+    window.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") teclas.esquerda = true;
+      if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") teclas.direita = true;
+      if ((e.key === "Enter" || e.key === " ") && estado !== "jogando") iniciarPartida();
+      if ((e.key === "r" || e.key === "R") && estado !== "menu") iniciarPartida();
+    });
+
+    window.addEventListener("keyup", function (e) {
+      if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") teclas.esquerda = false;
+      if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") teclas.direita = false;
+    });
+
+    function obterPosicaoCanvas(evento) {
+      const ret = canvas.getBoundingClientRect();
+      const clientX = evento.touches ? evento.touches[0].clientX : evento.clientX;
+      return ((clientX - ret.left) / ret.width) * canvas.width;
+    }
+
+    canvas.addEventListener("pointerdown", function (e) {
+      if (estado !== "jogando") {
+        iniciarPartida();
+        return;
+      }
+      alvoToqueX = obterPosicaoCanvas(e);
+    });
+
+    canvas.addEventListener("pointermove", function (e) {
+      if (alvoToqueX !== null && estado === "jogando") {
+        alvoToqueX = obterPosicaoCanvas(e);
+      }
+    });
+
+    window.addEventListener("pointerup", function () {
+      alvoToqueX = null;
+    });
+
+    // pontuacao e combo
+    function registrarColeta(item) {
+      combo += 1;
+      const bonusCombo = combo >= 3 ? Math.min(combo * 2, 15) : 0;
+      const ganhoTotal = item.pontos + bonusCombo;
+      pontos += ganhoTotal;
+
+      // Sobe de nível a cada 100 pontos
+      nivel = Math.floor(pontos / 100) + 1;
+
+      if (pontos > recorde) {
+        recorde = pontos;
+      }
+
+      dicaAtual =
+        combo >= 3
+          ? item.nome + " coletada! Combo x" + combo + " (+" + ganhoTotal + " pts)"
+          : "Boa! " + item.nome + " enviada para a coleta seletiva.";
+      tempoDica = 2.6;
+
+      textosFlutuantes.push({
+        x: item.x,
+        y: item.y,
+        texto: "+" + ganhoTotal + (combo >= 3 ? " COMBO!" : ""),
+        cor: "#fde047",
+        tempo: 1.0
+      });
+    }
+
+    function aplicarDanoPoluente(item) {
+      vidas -= 1;
+      combo = 0;
+      jogador.piscarDano = 0.8;
+      dicaAtual = item.aviso;
+      tempoDica = 3.5;
+
+      textosFlutuantes.push({
+        x: item.x,
+        y: item.y,
+        texto: "-1 VIDA!",
+        cor: "#ef4444",
+        tempo: 1.1
+      });
+
+      if (vidas <= 0) {
+        estado = "fim";
+      }
+    }
+
+    function iniciarPartida() {
+      pontos = 0;
+      vidas = 3;
+      combo = 0;
+      nivel = 1;
+      itens = [];
+      textosFlutuantes = [];
+      jogador.x = 400;
+      jogador.piscarDano = 0;
+      cronometroSpawn = 0.4;
+      dicaAtual = "Use ◀ ▶ (ou A / D) ou arraste para mover o cesto!";
+      tempoDica = 3.5;
+      estado = "jogando";
+    }
+
+    function criarNovoItem() {
+      // Probabilidade equilibrada: ~68% recicláveis e ~32% poluentes
+      const sorteio = Math.random();
+      let modelo;
+      if (sorteio < 0.25) modelo = TIPOS_ITENS[0];
+      else if (sorteio < 0.48) modelo = TIPOS_ITENS[1];
+      else if (sorteio < 0.68) modelo = TIPOS_ITENS[2];
+      else if (sorteio < 0.84) modelo = TIPOS_ITENS[3];
+      else modelo = TIPOS_ITENS[4];
+
+      itens.push({
+        ...modelo,
+        x: 55 + Math.random() * (canvas.width - 110),
+        y: -35,
+        raio: 23,
+        velocidadeY: 165 + nivel * 26 + Math.random() * 45,
+        angulo: 0,
+        rotVel: (Math.random() - 0.5) * 2.2
+      });
+    }
+
+    // ========================================================================
+    // Atualização Quadro a Quadro
+    // ========================================================================
+    function atualizar(dt) {
+      // Nuvens sempre em movimento suave
+      for (const n of nuvens) {
+        n.x += n.vel * dt;
+        if (n.x > canvas.width + 80) n.x = -80;
+      }
+
+      if (estado !== "jogando") return;
+
+      // Movimento do jogador
+      let mov = 0;
+      if (teclas.esquerda) mov -= 1;
+      if (teclas.direita) mov += 1;
+
+      if (alvoToqueX !== null) {
+        const dif = alvoToqueX - jogador.x;
+        if (Math.abs(dif) > 8) mov = Math.sign(dif);
+      }
+
+      jogador.direcao = mov;
+      jogador.x += mov * jogador.velocidade * dt;
+      jogador.x = Math.max(52, Math.min(canvas.width - 52, jogador.x));
+
+      if (mov !== 0) {
+        jogador.passoAnim += dt * 12;
+      }
+      if (jogador.piscarDano > 0) {
+        jogador.piscarDano -= dt;
+      }
+      if (tempoDica > 0) {
+        tempoDica -= dt;
+      }
+
+      // Geração periódica de itens (fica mais dinâmica conforme o nível sobe)
+      cronometroSpawn -= dt;
+      if (cronometroSpawn <= 0) {
+        criarNovoItem();
+        cronometroSpawn = Math.max(0.42, 1.15 - (nivel - 1) * 0.1);
+      }
+
+      // Atualiza queda e colisões
+      for (let i = itens.length - 1; i >= 0; i--) {
+        const it = itens[i];
+        it.y += it.velocidadeY * dt;
+        it.angulo += it.rotVel * dt;
+
+        // Verifica colisão com o cesto coletor do guardião
+        const dx = Math.abs(it.x - jogador.x);
+        const dy = Math.abs(it.y - (jogador.y - 4));
+        if (dx < 48 && dy < 36) {
+          if (it.reciclavel) {
+            registrarColeta(it);
+          } else {
+            aplicarDanoPoluente(it);
+          }
+          itens.splice(i, 1);
+          continue;
+        }
+
+        // Remove itens que saíram da tela
+        if (it.y > canvas.height + 40) {
+          if (it.reciclavel) {
+            combo = 0;
+          }
+          itens.splice(i, 1);
+        }
+      }
+
+      // Atualiza textos flutuantes (+10, COMBO, -1 VIDA)
+      for (let i = textosFlutuantes.length - 1; i >= 0; i--) {
+        const tf = textosFlutuantes[i];
+        tf.y -= 45 * dt;
+        tf.tempo -= dt;
+        if (tf.tempo <= 0) textosFlutuantes.splice(i, 1);
+      }
+    }
+
+    // ========================================================================
+    // Renderização do Cenário, Personagem, Elementos e Interface
+    // ========================================================================
+    function desenharCenario() {
+      // Céu em degradê
+      const gradCeu = ctx.createLinearGradient(0, 0, 0, 410);
+      gradCeu.addColorStop(0, "#7dd3fc");
+      gradCeu.addColorStop(1, "#e0f2fe");
+      ctx.fillStyle = gradCeu;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Sol
+      ctx.fillStyle = "#fde047";
+      ctx.beginPath();
+      ctx.arc(715, 72, 34, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Nuvens animadas
+      ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
+      for (const n of nuvens) {
+        ctx.beginPath();
+        ctx.ellipse(n.x, n.y, 42 * n.escala, 18 * n.escala, 0, 0, Math.PI * 2);
+        ctx.ellipse(n.x + 26 * n.escala, n.y - 5 * n.escala, 30 * n.escala, 20 * n.escala, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Colinas suaves ao fundo
+      ctx.fillStyle = "#86efac";
+      ctx.beginPath();
+      ctx.moveTo(0, 395);
+      ctx.quadraticCurveTo(200, 330, 420, 385);
+      ctx.quadraticCurveTo(620, 420, 800, 360);
+      ctx.lineTo(800, 500);
+      ctx.lineTo(0, 500);
+      ctx.closePath();
+      ctx.fill();
+
+      // Árvores decorativas do parque
+      const arvoresX = [75, 215, 610, 735];
+      for (const ax of arvoresX) {
+        ctx.fillStyle = "#78350f";
+        ctx.fillRect(ax - 7, 338, 14, 65);
+        ctx.fillStyle = "#16a34a";
+        ctx.beginPath();
+        ctx.arc(ax, 322, 32, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#22c55e";
+        ctx.beginPath();
+        ctx.arc(ax - 14, 332, 22, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Gramado principal
+      const gradGrama = ctx.createLinearGradient(0, 405, 0, 500);
+      gradGrama.addColorStop(0, "#22c55e");
+      gradGrama.addColorStop(1, "#15803d");
+      ctx.fillStyle = gradGrama;
+      ctx.fillRect(0, 408, canvas.width, 92);
+    }
+
+    function desenharJogador() {
+      if (jogador.piscarDano > 0 && Math.floor(jogador.piscarDano * 14) % 2 === 0) {
+        return;
+      }
+
+      ctx.save();
+      ctx.translate(jogador.x, jogador.y);
+
+      const oscilacaoPerna = jogador.direcao !== 0 ? Math.sin(jogador.passoAnim) * 6 : 0;
+
+      // Pernas animadas
+      ctx.fillStyle = "#1e3a8a";
+      ctx.fillRect(-17, 18 + oscilacaoPerna * 0.4, 13, 24);
+      ctx.fillRect(4, 18 - oscilacaoPerna * 0.4, 13, 24);
+
+      // Tronco
+      ctx.fillStyle = "#1b7f4c";
+      ctx.beginPath();
+      ctx.roundRect(-24, -22, 48, 44, 10);
+      ctx.fill();
+
+      // Cabeça e boné do guardião
+      ctx.fillStyle = "#fed7aa";
+      ctx.beginPath();
+      ctx.arc(0, -39, 16, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#15803d";
+      ctx.beginPath();
+      ctx.arc(0, -43, 16, Math.PI, 0);
+      ctx.fill();
+      ctx.fillRect(jogador.direcao < 0 ? -24 : -2, -45, 26, 5);
+
+      // Olhos
+      ctx.fillStyle = "#0f172a";
+      ctx.beginPath();
+      ctx.arc(-5, -38, 2.2, 0, Math.PI * 2);
+      ctx.arc(5, -38, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Cesto Coletor Reciclável
+      ctx.fillStyle = "#22c55e";
+      ctx.strokeStyle = "#14532d";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(-40, -14, 80, 28, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 12px Segoe UI, Arial";
+      ctx.textAlign = "center";
+      ctx.fillText("RECICLA", 0, 5);
+
+      ctx.restore();
+    }
+
+    function desenharItem(it) {
+      ctx.save();
+      ctx.translate(it.x, it.y);
+      ctx.rotate(it.angulo);
+
+      if (it.id === "pet") {
+        // Garrafa PET Azul
+        ctx.fillStyle = "#1d4ed8";
+        ctx.fillRect(-6, -24, 12, 6);
+        ctx.fillStyle = "#38bdf8";
+        ctx.strokeStyle = "#0369a1";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(-12, -18, 24, 38, 7);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#e0f2fe";
+        ctx.fillRect(-10, -5, 20, 9);
+      } else if (it.id === "lata") {
+        // Lata de Alumínio Amarela
+        ctx.fillStyle = "#facc15";
+        ctx.strokeStyle = "#a16207";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(-14, -18, 28, 36, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#713f12";
+        ctx.font = "bold 11px Arial";
+        ctx.textAlign = "center";
+        ctx.fillText("ALU", 0, 5);
+      } else if (it.id === "papelao") {
+        // Caixa de Papelão
+        ctx.fillStyle = "#d97706";
+        ctx.strokeStyle = "#78350f";
+        ctx.lineWidth = 2;
+        ctx.fillRect(-17, -16, 34, 32);
+        ctx.strokeRect(-17, -16, 34, 32);
+        ctx.beginPath();
+        ctx.moveTo(-17, -4);
+        ctx.lineTo(17, -4);
+        ctx.stroke();
+      } else if (it.id === "pilha") {
+        // Pilha Contaminante
+        ctx.fillStyle = "#991b1b";
+        ctx.fillRect(-5, -23, 10, 5);
+        ctx.fillStyle = "#ef4444";
+        ctx.strokeStyle = "#7f1d1d";
+        ctx.lineWidth = 2;
+        ctx.fillRect(-12, -18, 24, 36);
+        ctx.strokeRect(-12, -18, 24, 36);
+        ctx.fillStyle = "#fef08a";
+        ctx.font = "bold 15px Arial";
+        ctx.textAlign = "center";
+        ctx.fillText("⚡", 0, 6);
+      } else {
+        // Tambor de Óleo Tóxico
+        ctx.fillStyle = "#dc2626";
+        ctx.strokeStyle = "#450a0a";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.roundRect(-16, -20, 32, 40, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 16px Arial";
+        ctx.textAlign = "center";
+        ctx.fillText("☠", 0, 6);
+      }
+
+      ctx.restore();
+    }
+
+    function desenharHUD() {
+      // Barra superior translúcida
+      ctx.fillStyle = "rgba(15, 23, 42, 0.82)";
+      ctx.beginPath();
+      ctx.roundRect(14, 12, canvas.width - 28, 46, 10);
+      ctx.fill();
+
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 17px Segoe UI, Arial";
+      ctx.textAlign = "left";
+      ctx.fillText("Pontos: " + pontos, 28, 41);
+      ctx.fillText("Nível: " + nivel, 185, 41);
+
+      if (combo >= 2) {
+        ctx.fillStyle = "#fde047";
+        ctx.fillText("Combo x" + combo, 295, 41);
+      }
+
+      // Vidas em corações
+      ctx.textAlign = "right";
+      let coracoes = "";
+      for (let i = 0; i < 3; i++) {
+        coracoes += i < vidas ? "❤️ " : "🖤 ";
+      }
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText("Vidas: " + coracoes.trim(), canvas.width - 26, 41);
+
+      // Mensagem educativa no rodapé do jogo
+      if (tempoDica > 0 || estado === "jogando") {
+        ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+        ctx.beginPath();
+        ctx.roundRect(90, 462, canvas.width - 180, 30, 8);
+        ctx.fill();
+
+        ctx.fillStyle = "#e2e8f0";
+        ctx.font = "600 13.5px Segoe UI, Arial";
+        ctx.textAlign = "center";
+        ctx.fillText(dicaAtual, canvas.width / 2, 482);
+      }
+    }
+
+    function desenharPainelCentral(titulo, subtitulo, textoBotao) {
+      ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.roundRect(140, 95, 520, 310, 16);
+      ctx.fill();
+
+      ctx.fillStyle = "#1b7f4c";
+      ctx.font = "bold 30px Segoe UI, Arial";
+      ctx.textAlign = "center";
+      ctx.fillText(titulo, canvas.width / 2, 155);
+
+      ctx.fillStyle = "#334155";
+      ctx.font = "16px Segoe UI, Arial";
+      ctx.fillText(subtitulo, canvas.width / 2, 195);
+
+      ctx.font = "15px Segoe UI, Arial";
+      ctx.fillStyle = "#475569";
+      ctx.fillText("✅ Colete: Garrafa PET (+10), Lata (+15) e Papelão (+20)", canvas.width / 2, 238);
+      ctx.fillText("⛔ Desvie: Pilhas e Tambores Tóxicos (-1 vida)", canvas.width / 2, 266);
+
+      if (estado === "fim") {
+        ctx.fillStyle = "#0f172a";
+        ctx.font = "bold 18px Segoe UI, Arial";
+        ctx.fillText(
+          "Pontuação Final: " + pontos + " pts  |  Recorde: " + recorde + " pts",
+          canvas.width / 2,
+          304
+        );
+      }
+
+      // Botão principal
+      ctx.fillStyle = "#1b7f4c";
+      ctx.beginPath();
+      ctx.roundRect(265, 326, 270, 52, 10);
+      ctx.fill();
+
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 18px Segoe UI, Arial";
+      ctx.fillText(textoBotao, canvas.width / 2, 358);
+    }
+
+    let ultimoTempo = performance.now();
+    function loop(agora) {
+      const dt = Math.min((agora - ultimoTempo) / 1000, 0.05);
+      ultimoTempo = agora;
+
+      atualizar(dt);
+      desenharCenario();
+
+      for (const it of itens) {
+        desenharItem(it);
+      }
+      desenharJogador();
+
+      // Textos flutuantes
+      for (const tf of textosFlutuantes) {
+        ctx.fillStyle = tf.cor;
+        ctx.font = "bold 18px Segoe UI, Arial";
+        ctx.textAlign = "center";
+        ctx.fillText(tf.texto, tf.x, tf.y);
+      }
+
+      desenharHUD();
+
+      if (estado === "menu") {
+        desenharPainelCentral(
+          "♻ EcoGuardião",
+          "Missão Parque Limpo — Separe os recicláveis em tempo real!",
+          "▶ Clique ou Enter para Jogar"
+        );
+      } else if (estado === "fim") {
+        desenharPainelCentral(
+          "Fim de Partida!",
+          "Os resíduos tóxicos contaminaram a coleta seletiva.",
+          "↻ Jogar Novamente (ou R)"
+        );
+      }
+
+      requestAnimationFrame(loop);
+    }
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
